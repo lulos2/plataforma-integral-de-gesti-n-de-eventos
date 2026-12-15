@@ -5,8 +5,39 @@ from app.modules.events.schemas import (
     CierreResponse,
     DigitalizacionResponse,
     EventoResponse,
+    IntervencionResponse,
     RegistroOriginalResponse,
 )
+
+
+def to_intervencion_response(intervencion) -> IntervencionResponse:
+    return IntervencionResponse(
+        id=intervencion.id,
+        evento_id=intervencion.evento_id,
+        servicio_actuante_id=intervencion.servicio_actuante_id,
+        servicio_actuante=intervencion.servicio_actuante.nombre if intervencion.servicio_actuante else None,
+        actor_usuario_id=intervencion.actor_usuario_id,
+        asignado_en=intervencion.asignado_en,
+        arribo_en=intervencion.arribo_en,
+        cerrado_en=intervencion.cerrado_en,
+        notas=intervencion.notas,
+        resultado=intervencion.resultado,
+        extra=intervencion.extra,
+        fecha_creacion=intervencion.fecha_creacion,
+    )
+
+
+def servicios_del_evento(evento) -> list[str]:
+    """Nombres de los servicios que actuaron: el principal primero y despues los de las intervenciones, sin repetir."""
+    vs = getattr(evento, "videoseguridad", None)
+    nombres: list[str] = []
+    if vs and vs.servicio_actuante:
+        nombres.append(vs.servicio_actuante.nombre)
+    for intervencion in getattr(evento, "intervenciones", None) or []:
+        nombre = intervencion.servicio_actuante.nombre if intervencion.servicio_actuante else None
+        if nombre and nombre not in nombres:
+            nombres.append(nombre)
+    return nombres
 
 
 def to_evento_response(evento) -> EventoResponse:
@@ -80,6 +111,8 @@ def to_evento_response(evento) -> EventoResponse:
         anulacion=anulacion,
         servicio_actuante=vs.servicio_actuante.nombre if vs and vs.servicio_actuante else None,
         servicio_actuante_id=vs.servicio_actuante_id if vs else None,
+        servicios_actuantes=servicios_del_evento(evento),
+        intervenciones=[to_intervencion_response(i) for i in (getattr(evento, "intervenciones", None) or [])],
         camara=vs.camara.codigo if vs and vs.camara else None,
         camara_id=vs.camara_id if vs else None,
         prioridad=vs.prioridad if vs else None,

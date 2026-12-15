@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import and_, func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.serialization import ARGENTINA_TZ
 from app.modules.events.models import Evento, TipoEvento
-from app.modules.events.models_domain import EventoVideoseguridad
+from app.modules.events.models_domain import EventoIntervencion, EventoVideoseguridad
+from app.modules.events.presenter import servicios_del_evento
 
 DIAS_EVOLUCION = 30
 ULTIMOS_EVENTOS = 5
@@ -79,6 +80,7 @@ def obtener_resumen(db: Session, *, area: str | None) -> dict:
     q_ultimos = db.query(Evento).options(
         joinedload(Evento.tipo_evento),
         joinedload(Evento.videoseguridad).joinedload(EventoVideoseguridad.servicio_actuante),
+        selectinload(Evento.intervenciones).joinedload(EventoIntervencion.servicio_actuante),
     ).filter(fecha <= ahora, Evento.estado != "anulado")
     if area:
         q_ultimos = q_ultimos.join(Evento.tipo_evento).filter(TipoEvento.area == area)
@@ -116,6 +118,7 @@ def obtener_resumen(db: Session, *, area: str | None) -> dict:
                     if e.videoseguridad and e.videoseguridad.servicio_actuante
                     else None
                 ),
+                "servicios_actuantes": servicios_del_evento(e),
                 "estado": e.estado,
             }
             for e in ultimos

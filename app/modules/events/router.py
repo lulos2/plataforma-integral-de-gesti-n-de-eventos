@@ -12,7 +12,7 @@ from app.core.deps import (
     verificar_visibilidad_evento,
 )
 from app.modules.events import crud
-from app.modules.events.presenter import to_audit_response, to_evento_response
+from app.modules.events.presenter import to_audit_response, to_evento_response, to_intervencion_response
 from app.modules.users.models import Usuario
 from .schemas import (
     AuditResponse,
@@ -24,6 +24,7 @@ from .schemas import (
     EventoCreate,
     IntervencionCreate,
     IntervencionResponse,
+    IntervencionUpdate,
     ServicioActuanteResponse,
     TipoEventoResponse,
 )
@@ -272,7 +273,7 @@ def crear_intervencion(
     if not intervencion:
         raise HTTPException(status_code=404, detail="Evento no encontrado")
 
-    return intervencion
+    return to_intervencion_response(intervencion)
 
 
 @router.get("/{evento_id}/intervenciones", response_model=list[IntervencionResponse])
@@ -282,4 +283,49 @@ def listar_intervenciones(
     usuario=Depends(require_permissions("eventos:read")),
 ):
     _evento_autorizado(db, usuario, evento_id)
-    return crud.listar_intervenciones(db, evento_id=evento_id)
+    return [to_intervencion_response(i) for i in crud.listar_intervenciones(db, evento_id=evento_id)]
+
+
+@router.put("/{evento_id}/intervenciones/{intervencion_id}", response_model=IntervencionResponse)
+def actualizar_intervencion(
+    evento_id: int,
+    intervencion_id: int,
+    data: IntervencionUpdate,
+    usuario: Annotated[Usuario, Depends(require_permissions("eventos:write"))],
+    db: Session = Depends(get_db),
+):
+    """Corrige una intervencion (servicio, horarios, notas o resultado)."""
+    _evento_autorizado(db, usuario, evento_id)
+
+    try:
+        intervencion = crud.actualizar_intervencion(
+            db, evento_id=evento_id, intervencion_id=intervencion_id, data=data, actor_usuario_id=usuario.id
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if not intervencion:
+        raise HTTPException(status_code=404, detail="Intervencion no encontrada")
+
+    return to_intervencion_response(intervencion)
+
+
+@router.delete("/{evento_id}/intervenciones/{intervencion_id}", status_code=204)
+def eliminar_intervencion(
+    evento_id: int,
+    intervencion_id: int,
+    usuario: Annotated[Usuario, Depends(require_permissions("eventos:write"))],
+    db: Session = Depends(get_db),
+):
+    """Quita una intervencion cargada por error. Queda registrada en el historial del evento."""
+    _evento_autorizado(db, usuario, evento_id)
+
+    try:
+        eliminada = crud.eliminar_intervencion(
+            db, evento_id=evento_id, intervencion_id=intervencion_id, actor_usuario_id=usuario.id
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if not eliminada:
+        raise HTTPException(status_code=404, detail="Intervencion no encontrada")

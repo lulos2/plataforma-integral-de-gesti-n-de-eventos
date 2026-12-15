@@ -39,6 +39,8 @@ class UltimoEvento(ResponseModel):
     fecha_ocurrencia: datetime | None = None
     direccion: str | None = None
     servicio_actuante: str | None = None
+    # Todos los servicios que actuaron (el principal y los de las intervenciones, sin repetir).
+    servicios_actuantes: list[str] = []
     estado: str
 
 

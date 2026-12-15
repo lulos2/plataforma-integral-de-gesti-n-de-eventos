@@ -257,10 +257,23 @@ class IntervencionCreate(RequestModel):
     extra: dict | None = None
 
 
+class IntervencionUpdate(RequestModel):
+    """Corregir una intervencion. Solo se cambia lo que se envia; en los horarios, null los borra."""
+
+    servicio_actuante_id: int | None = None
+    asignado_en: datetime | None = None
+    arribo_en: datetime | None = None
+    cerrado_en: datetime | None = None
+    notas: str | None = None
+    resultado: str | None = None
+    extra: dict | None = None
+
+
 class IntervencionResponse(ResponseModel):
     id: int
     evento_id: int
     servicio_actuante_id: int
+    servicio_actuante: str | None = None
     actor_usuario_id: int
     asignado_en: datetime | None = None
     arribo_en: datetime | None = None
@@ -414,6 +427,10 @@ class EventoResponse(ResponseModel):
     # Datos propios del Centro de Monitoreo (solo presentes si area == "videoseguridad")
     servicio_actuante: str | None = None
     servicio_actuante_id: int | None = None
+    # Todos los servicios que actuaron (el servicio principal y los de las intervenciones, sin repetir)
+    # y el detalle de cada intervencion, en orden de registro.
+    servicios_actuantes: list[str] = []
+    intervenciones: list[IntervencionResponse] = []
     camara: str | None = None
     camara_id: int | None = None
     prioridad: str | None = None

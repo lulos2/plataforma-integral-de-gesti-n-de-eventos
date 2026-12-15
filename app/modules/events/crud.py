@@ -3,10 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 from geoalchemy2.shape import from_shape
 from shapely.geometry import Point
 
@@ -258,6 +258,17 @@ def crear_evento_base(
     return evento, tipo
 
 
+def filtro_servicio_actuante(servicio_actuante_id: int):
+    """Eventos en los que actuo ese servicio: como servicio principal o en alguna intervencion."""
+    como_principal = select(EventoVideoseguridad.evento_id).where(
+        EventoVideoseguridad.servicio_actuante_id == servicio_actuante_id
+    )
+    en_intervencion = select(EventoIntervencion.evento_id).where(
+        EventoIntervencion.servicio_actuante_id == servicio_actuante_id
+    )
+    return or_(Evento.id.in_(como_principal), Evento.id.in_(en_intervencion))
+
+
 def obtener_eventos(
     db: Session,
     *,
@@ -280,6 +291,7 @@ def obtener_eventos(
         joinedload(Evento.videoseguridad).joinedload(EventoVideoseguridad.servicio_actuante),
         joinedload(Evento.videoseguridad).joinedload(EventoVideoseguridad.camara),
         joinedload(Evento.zoonosis),
+        selectinload(Evento.intervenciones).joinedload(EventoIntervencion.servicio_actuante),
     )
 
     if area:
@@ -289,9 +301,7 @@ def obtener_eventos(
         q = q.filter(Evento.tipo_evento_id == tipo_evento_id)
 
     if servicio_actuante_id:
-        q = q.join(EventoVideoseguridad, EventoVideoseguridad.evento_id == Evento.id).filter(
-            EventoVideoseguridad.servicio_actuante_id == servicio_actuante_id
-        )
+        q = q.filter(filtro_servicio_actuante(servicio_actuante_id))
 
     if not incluir_anulados:
         # Sin permiso para ver anulados no se devuelven nunca, ni siquiera pidiendo estado=anulado.
@@ -370,9 +380,7 @@ def obtener_puntos_mapa(
     if tipo_evento_id:
         q = q.filter(Evento.tipo_evento_id == tipo_evento_id)
     if servicio_actuante_id:
-        q = q.join(EventoVideoseguridad, EventoVideoseguridad.evento_id == Evento.id).filter(
-            EventoVideoseguridad.servicio_actuante_id == servicio_actuante_id
-        )
+        q = q.filter(filtro_servicio_actuante(servicio_actuante_id))
     if not incluir_anulados:
         q = q.filter(Evento.estado != "anulado")
     if estado:
@@ -463,6 +471,7 @@ def obtener_evento(db: Session, evento_id: int) -> Evento | None:
             joinedload(Evento.videoseguridad).joinedload(EventoVideoseguridad.servicio_actuante),
             joinedload(Evento.videoseguridad).joinedload(EventoVideoseguridad.camara),
             joinedload(Evento.zoonosis),
+            selectinload(Evento.intervenciones).joinedload(EventoIntervencion.servicio_actuante),
         )
         .filter(Evento.id == evento_id)
         .first()
@@ -537,36 +546,165 @@ def _asignar_servicio_actuante(db: Session, evento: Evento, nuevo_id: int | None
     return {"from": actual, "to": nuevo_id}
 
 
-def crear_intervencion(db: Session, *, evento_id: int, data, actor_usuario_id: int):
+def _validar_horarios_intervencion(asignado_en, arribo_en, cerrado_en) -> None:
+    """Los horarios, si se informan, tienen que seguir el orden asignado -> arribo -> cierre."""
+    pares = (
+        ("arribo_en", arribo_en, "asignado_en", asignado_en),
+        ("cerrado_en", cerrado_en, "arribo_en", arribo_en),
+        ("cerrado_en", cerrado_en, "asignado_en", asignado_en),
+    )
+    for nombre, fecha, anterior_nombre, anterior in pares:
+        if fecha is not None and anterior is not None and fecha < anterior:
+            raise ValueError(f"{nombre} no puede ser anterior a {anterior_nombre}")
+
+
+def _servicio_de_intervencion(db: Session, servicio_actuante_id: int) -> ServicioActuante:
+    servicio = db.query(ServicioActuante).filter(ServicioActuante.id == servicio_actuante_id).first()
+    if not servicio:
+        raise ValueError("servicio_actuante_id invalido")
+    return servicio
+
+
+def _evento_para_intervencion(db: Session, evento_id: int) -> Evento | None:
+    """Evento al que se le pueden cargar o corregir intervenciones: de COM y no anulado."""
     evento = db.query(Evento).filter(Evento.id == evento_id).first()
     if not evento:
         return None
     verificar_no_anulado(evento)
+    if evento.area != "videoseguridad":
+        raise ValueError("las intervenciones solo se registran en eventos de videoseguridad (COM)")
+    return evento
 
-    servicio = db.query(ServicioActuante).filter(ServicioActuante.id == data.servicio_actuante_id).first()
-    if not servicio:
-        raise ValueError("servicio_actuante_id invalido")
 
-    intervencion = EventoIntervencion(
-        evento_id=evento_id,
-        servicio_actuante_id=data.servicio_actuante_id,
-        actor_usuario_id=actor_usuario_id,
-        asignado_en=data.asignado_en,
-        arribo_en=data.arribo_en,
-        cerrado_en=data.cerrado_en,
-        notas=data.notas,
-        resultado=data.resultado,
-        extra=data.extra,
+def crear_intervencion(db: Session, *, evento_id: int, data, actor_usuario_id: int):
+    evento = _evento_para_intervencion(db, evento_id)
+    if not evento:
+        return None
+
+    servicio = _servicio_de_intervencion(db, data.servicio_actuante_id)
+    _validar_horarios_intervencion(data.asignado_en, data.arribo_en, data.cerrado_en)
+
+    try:
+        intervencion = EventoIntervencion(
+            evento_id=evento_id,
+            servicio_actuante_id=servicio.id,
+            actor_usuario_id=actor_usuario_id,
+            asignado_en=data.asignado_en,
+            arribo_en=data.arribo_en,
+            cerrado_en=data.cerrado_en,
+            notas=data.notas,
+            resultado=data.resultado,
+            extra=data.extra,
+        )
+        db.add(intervencion)
+        db.flush()  # para conocer el id y dejarlo en el historial
+        _crear_audit(
+            db,
+            evento_id=evento_id,
+            actor_usuario_id=actor_usuario_id,
+            accion="intervencion_create",
+            detalle={
+                "intervencion_id": intervencion.id,
+                "servicio_actuante_id": servicio.id,
+                "servicio_actuante": servicio.nombre,
+            },
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return obtener_intervencion(db, evento_id=evento_id, intervencion_id=intervencion.id)
+
+
+def obtener_intervencion(db: Session, *, evento_id: int, intervencion_id: int) -> EventoIntervencion | None:
+    return (
+        db.query(EventoIntervencion)
+        .options(joinedload(EventoIntervencion.servicio_actuante))
+        .filter(EventoIntervencion.id == intervencion_id, EventoIntervencion.evento_id == evento_id)
+        .first()
     )
-    db.add(intervencion)
-    db.commit()
-    db.refresh(intervencion)
-    return intervencion
+
+
+def actualizar_intervencion(db: Session, *, evento_id: int, intervencion_id: int, data, actor_usuario_id: int):
+    """Corrige una intervencion. Devuelve None si el evento o la intervencion no existen."""
+    if not _evento_para_intervencion(db, evento_id):
+        return None
+    intervencion = obtener_intervencion(db, evento_id=evento_id, intervencion_id=intervencion_id)
+    if not intervencion:
+        return None
+
+    enviados = data.model_fields_set
+    detalle: dict = {"intervencion_id": intervencion.id}
+
+    if "servicio_actuante_id" in enviados:
+        if data.servicio_actuante_id is None:
+            raise ValueError("servicio_actuante_id no puede quedar vacio: una intervencion es de un servicio")
+        if data.servicio_actuante_id != intervencion.servicio_actuante_id:
+            servicio = _servicio_de_intervencion(db, data.servicio_actuante_id)
+            detalle["servicio_actuante_id"] = {"from": intervencion.servicio_actuante_id, "to": servicio.id}
+            intervencion.servicio_actuante_id = servicio.id
+
+    nuevos = {
+        campo: getattr(data, campo) if campo in enviados else getattr(intervencion, campo)
+        for campo in ("asignado_en", "arribo_en", "cerrado_en", "notas", "resultado", "extra")
+    }
+    _validar_horarios_intervencion(nuevos["asignado_en"], nuevos["arribo_en"], nuevos["cerrado_en"])
+    for campo, valor in nuevos.items():
+        actual = getattr(intervencion, campo)
+        if campo in enviados and valor != actual:
+            detalle[campo] = {"from": actual, "to": valor}
+            setattr(intervencion, campo, valor)
+
+    try:
+        if len(detalle) > 1:  # algo cambio (ademas del id)
+            _crear_audit(
+                db, evento_id=evento_id, actor_usuario_id=actor_usuario_id,
+                accion="intervencion_update", detalle=detalle,
+            )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return obtener_intervencion(db, evento_id=evento_id, intervencion_id=intervencion_id)
+
+
+def eliminar_intervencion(db: Session, *, evento_id: int, intervencion_id: int, actor_usuario_id: int) -> bool:
+    """Quita una intervencion cargada por error. Queda registrada en el historial del evento."""
+    if not _evento_para_intervencion(db, evento_id):
+        return False
+    intervencion = obtener_intervencion(db, evento_id=evento_id, intervencion_id=intervencion_id)
+    if not intervencion:
+        return False
+
+    try:
+        _crear_audit(
+            db,
+            evento_id=evento_id,
+            actor_usuario_id=actor_usuario_id,
+            accion="intervencion_delete",
+            detalle={
+                "intervencion_id": intervencion.id,
+                "servicio_actuante_id": intervencion.servicio_actuante_id,
+                "servicio_actuante": intervencion.servicio_actuante.nombre if intervencion.servicio_actuante else None,
+                "asignado_en": intervencion.asignado_en,
+                "arribo_en": intervencion.arribo_en,
+                "cerrado_en": intervencion.cerrado_en,
+                "notas": intervencion.notas,
+                "resultado": intervencion.resultado,
+            },
+        )
+        db.delete(intervencion)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return True
 
 
 def listar_intervenciones(db: Session, *, evento_id: int):
     return (
         db.query(EventoIntervencion)
+        .options(joinedload(EventoIntervencion.servicio_actuante))
         .filter(EventoIntervencion.evento_id == evento_id)
         .order_by(EventoIntervencion.fecha_creacion.desc())
         .all()

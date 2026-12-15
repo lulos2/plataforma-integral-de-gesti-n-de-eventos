@@ -83,6 +83,10 @@ class Evento(Base):
     usuario = relationship("Usuario", foreign_keys=[usuario_id])
     videoseguridad = relationship("EventoVideoseguridad", uselist=False, viewonly=True)
     zoonosis = relationship("EventoZoonosis", uselist=False, viewonly=True)
+    # Intervenciones de servicios (un evento puede tener varias, incluso del mismo servicio), en orden de registro.
+    intervenciones = relationship(
+        "EventoIntervencion", viewonly=True, order_by="EventoIntervencion.id"
+    )
 
     __table_args__ = (
         Index("idx_eventos_geom", ubicacion, postgresql_using="gist"),

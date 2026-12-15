@@ -6,11 +6,12 @@ from typing import Any
 from shapely.geometry import Polygon
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 from geoalchemy2.shape import from_shape
 
+from app.modules.events.crud import filtro_servicio_actuante
 from app.modules.events.models import Evento, TipoEvento
-from app.modules.events.models_domain import EventoVideoseguridad
+from app.modules.events.models_domain import EventoIntervencion
 from app.modules.poligonos.models import Poligono
 
 
@@ -136,7 +137,10 @@ def listar_eventos_en_poligono(
 ) -> list[Evento]:
     q = (
         db.query(Evento)
-        .options(joinedload(Evento.tipo_evento))
+        .options(
+            joinedload(Evento.tipo_evento),
+            selectinload(Evento.intervenciones).joinedload(EventoIntervencion.servicio_actuante),
+        )
         .join(Poligono, Poligono.id == poligono_id)
         .filter(func.ST_Covers(Poligono.geometria, Evento.ubicacion))
         .filter(Evento.estado != "anulado")
@@ -147,9 +151,7 @@ def listar_eventos_en_poligono(
     if tipo_evento_id is not None:
         q = q.filter(Evento.tipo_evento_id == tipo_evento_id)
     if servicio_actuante_id is not None:
-        q = q.join(EventoVideoseguridad, EventoVideoseguridad.evento_id == Evento.id).filter(
-            EventoVideoseguridad.servicio_actuante_id == servicio_actuante_id
-        )
+        q = q.filter(filtro_servicio_actuante(servicio_actuante_id))
     if fecha_desde is not None:
         q = q.filter(Evento.fecha_ocurrencia >= fecha_desde)
     if fecha_hasta is not None:
